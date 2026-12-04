@@ -36,6 +36,53 @@ Handle rejected promises from save, existence checks, and reset in your app too.
 Both credential APIs accept strings. Use `JSON.stringify` when storing an object and `JSON.parse` after reading it. Keep large application data in a separate store.
 :::
 
+## Keep multiple screens in sync
+
+Use the hooks when more than one screen displays the same credential. Consumers
+with the same service share one in-flight native read, service changes
+immediately hide the previous service's value, and app foregrounding starts a
+fresh read.
+
+```tsx
+import { useGenericPassword } from 'react-native-keychain';
+
+const options = { service: 'com.example.session' };
+
+function useSession() {
+  const { credentials, error, loading, refresh } = useGenericPassword(options);
+
+  // `undefined` while loading, `false` when the service is missing.
+  return { credentials, error, loading, refresh };
+}
+```
+
+Save and reset operations for the same service are applied in invocation order.
+A later save cannot be overwritten by an earlier operation that resolves later.
+After a successful save or reset, mounted hooks for that scope refresh. Foreground
+refresh also covers lock-screen changes and biometric-enrollment invalidation.
+
+Use `useInternetCredentials(server, options)` for internet credentials and
+`subscribeToKeychainChanges(listener)` when a non-React consumer needs change
+notifications.
+
+## Migrate legacy service names
+
+If an earlier app version stored the same credential under several service
+names, migrate them together:
+
+```ts
+const migrated = await Keychain.migrateGenericPassword({
+  from: ['com.example.session.v1', 'com.example.session.v2'],
+  to: 'com.example.session',
+});
+```
+
+The target is written and verified before any source is deleted. Existing sources
+must contain the same username and password, and a conflicting target rejects with
+`ERROR_CODE.MIGRATION_CONFLICT` without changing either service. If the process
+stops after the target is written, call the same function again: the verified
+target is treated as the commit marker and the remaining sources are removed.
+
 ## Credentials for a server
 
 Pass the server as the first argument when saving or reading, and inside the options object when checking or removing:

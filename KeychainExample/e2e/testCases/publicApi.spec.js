@@ -52,6 +52,14 @@ describe('Public API through TurboModules and native storage', () => {
     await run('persisted');
   });
 
+  it('resumes a partially committed service-name migration', async () => {
+    await run('migration', device.getPlatform() === 'ios' ? 60000 : 15000);
+  });
+
+  it('keeps invocation order for back-to-back writes', async () => {
+    await run('orderedWrites');
+  });
+
   for (const kind of ['generic', 'internet']) {
     it(`:android:authenticates ${kind} reads after restart without accessControl`, async () => {
       await select(kind);
@@ -96,5 +104,18 @@ describe('Public API through TurboModules and native storage', () => {
     await element(by.id('load')).tap();
     await enterBiometrics();
     await result('load');
+  });
+
+  it(':android:coalesces concurrent protected reads into one prompt', async () => {
+    await select('generic');
+    await waitForAuthValidity();
+    await element(by.id('save')).tap();
+    await enterBiometrics();
+    await result('save');
+
+    await waitForAuthValidity();
+    await element(by.id('concurrentRead')).tap();
+    await enterBiometrics();
+    await result('concurrentRead');
   });
 });

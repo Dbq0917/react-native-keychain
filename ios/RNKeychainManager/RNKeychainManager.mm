@@ -315,11 +315,35 @@ SecAccessControlCreateFlags accessControlValue(NSDictionary *options)
   NSString *accessGroup = accessGroupValue(options);
   CFStringRef accessible = accessibleValue(options);
   SecAccessControlCreateFlags accessControl = accessControlValue(options);
+  BOOL updatesAccessibility = options && options[@"accessible"] != nil;
+  BOOL updatesAccessControl = options && options[kAccessControlType] != nil;
 
-  NSMutableDictionary *mAttributes = attributes.mutableCopy;
+  // Replace the existing item instead of deleting it first. If the update
+  // fails, the previous credential and its access control remain intact.
+  NSMutableDictionary *query = [@{
+    (__bridge NSString *)kSecClass: attributes[(__bridge NSString *)kSecClass],
+    (__bridge NSString *)kSecAttrSynchronizable: attributes[(__bridge NSString *)kSecAttrSynchronizable],
+  } mutableCopy];
+  if ([attributes[(__bridge NSString *)kSecClass] isEqual:(__bridge id)kSecClassInternetPassword]) {
+    query[(__bridge NSString *)kSecAttrServer] = attributes[(__bridge NSString *)kSecAttrServer];
+  } else {
+    query[(__bridge NSString *)kSecAttrService] = attributes[(__bridge NSString *)kSecAttrService];
+  }
+  if (accessGroup != nil) {
+    query[(__bridge NSString *)kSecAttrAccessGroup] = accessGroup;
+  }
 
   if (@available(macOS 10.15, iOS 13.0, *)) {
-      mAttributes[(__bridge NSString *)kSecUseDataProtectionKeychain] = @(YES);
+      query[(__bridge NSString *)kSecUseDataProtectionKeychain] = @(YES);
+  }
+
+  NSMutableDictionary *updateAttributes = [@{
+    (__bridge NSString *)kSecAttrAccount: attributes[(__bridge NSString *)kSecAttrAccount],
+    (__bridge NSString *)kSecValueData: attributes[(__bridge NSString *)kSecValueData],
+  } mutableCopy];
+  NSMutableDictionary *addAttributes = attributes.mutableCopy;
+  if (@available(macOS 10.15, iOS 13.0, *)) {
+      addAttributes[(__bridge NSString *)kSecUseDataProtectionKeychain] = @(YES);
   }
 
   if (accessControl) {
@@ -343,20 +367,37 @@ SecAccessControlCreateFlags accessControlValue(NSDictionary *options)
       NSError *nsError = (__bridge NSError *)error;
       return rejectWithError(reject, nsError);
     }
-    mAttributes[(__bridge NSString *)kSecAttrAccessControl] = (__bridge id)sacRef;
+    id accessControlRef = CFBridgingRelease(sacRef);
+    if (updatesAccessControl) {
+      updateAttributes[(__bridge NSString *)kSecAttrAccessControl] = accessControlRef;
+    }
+    addAttributes[(__bridge NSString *)kSecAttrAccessControl] = accessControlRef;
   } else {
-    mAttributes[(__bridge NSString *)kSecAttrAccessible] = (__bridge id)accessible;
+    if (updatesAccessibility) {
+      updateAttributes[(__bridge NSString *)kSecAttrAccessible] = (__bridge id)accessible;
+    }
+    addAttributes[(__bridge NSString *)kSecAttrAccessible] = (__bridge id)accessible;
   }
 
   if (accessGroup != nil) {
-    mAttributes[(__bridge NSString *)kSecAttrAccessGroup] = accessGroup;
+    addAttributes[(__bridge NSString *)kSecAttrAccessGroup] = accessGroup;
   }
 
-  attributes = [NSDictionary dictionaryWithDictionary:mAttributes];
+  OSStatus updateStatus = SecItemUpdate((__bridge CFDictionaryRef)query,
+                                        (__bridge CFDictionaryRef)updateAttributes);
 
-  OSStatus osStatus = SecItemAdd((__bridge CFDictionaryRef) attributes, NULL);
+  // No existing item: add it. A duplicate means another writer won the race;
+  // retry the update once rather than replacing its record with a new item.
+  OSStatus osStatus = updateStatus;
+  if (updateStatus == errSecItemNotFound) {
+    osStatus = SecItemAdd((__bridge CFDictionaryRef)addAttributes, NULL);
+    if (osStatus == errSecDuplicateItem) {
+      osStatus = SecItemUpdate((__bridge CFDictionaryRef)query,
+                               (__bridge CFDictionaryRef)updateAttributes);
+    }
+  }
 
-  if (osStatus != noErr && osStatus != errSecItemNotFound) {
+  if (osStatus != noErr) {
     NSError *error = [NSError errorWithDomain:NSOSStatusErrorDomain code:osStatus userInfo:nil];
     return rejectWithError(reject, error);
   } else {
@@ -556,15 +597,13 @@ RCT_EXPORT_METHOD(setGenericPasswordForOptions:(NSDictionary *)options
 {
   NSString *service = serviceValue(options);
   CFBooleanRef cloudSync = cloudSyncValue(options);
-  NSDictionary *attributes = attributes = @{
+  NSDictionary *attributes = @{
     (__bridge NSString *)kSecClass: (__bridge id)(kSecClassGenericPassword),
     (__bridge NSString *)kSecAttrService: service,
     (__bridge NSString *)kSecAttrAccount: username,
     (__bridge NSString *)kSecAttrSynchronizable: (__bridge id)(cloudSync),
     (__bridge NSString *)kSecValueData: [password dataUsingEncoding:NSUTF8StringEncoding]
   };
-
-  [self deletePasswordsForOptions:options];
 
   [self insertKeychainEntry:attributes withOptions:options resolver:resolve rejecter:reject];
 }
@@ -647,7 +686,6 @@ RCT_EXPORT_METHOD(setInternetCredentialsForServer:(NSString *)server
                   resolve:(RCTPromiseResolveBlock)resolve
                   reject:(RCTPromiseRejectBlock)reject)
 {
-  [self deleteCredentialsForServer:server withOptions: options];
   CFBooleanRef cloudSync = cloudSyncValue(options);
 
   NSDictionary *attributes = @{

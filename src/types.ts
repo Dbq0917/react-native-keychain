@@ -168,3 +168,50 @@ export type SharedWebCredentials = {
   /** The server associated with the keychain item. */
   server: string;
 } & Omit<UserCredentials, 'service'>;
+
+/** Describes a credential namespace that changed. */
+export type KeychainChangeEvent = {
+  /** What caused the change. */
+  reason:
+    | 'invalidate'
+    | 'set'
+    | 'reset'
+    | 'refresh'
+    | 'app-active'
+    | 'migration';
+  /** Credential API that changed. */
+  kind?: 'generic' | 'internet';
+  /** Internal stable identifier for the changed service/server scope. */
+  scopeKey?: string;
+};
+
+/**
+ * State returned by the credential hooks.
+ *
+ * `credentials` is `undefined` while loading, `false` when no credential
+ * exists, and the latest value after a successful read.
+ */
+export type KeychainCredentialState<T> = {
+  credentials: T | false | undefined;
+  error: Error | null;
+  loading: boolean;
+  /** Forces a new read, bypassing an in-flight read for the same scope. */
+  refresh: () => void;
+};
+
+/** Moves one or more legacy generic-password services to a new service. */
+export type MigrateGenericPasswordOptions = SetOptions & {
+  /** Legacy service names to move. Later entries are only accepted when they
+   * contain the same credential as the first existing source. */
+  from: string | readonly string[];
+  /** Service that receives the credential. */
+  to: string;
+};
+
+/** Result of `migrateGenericPassword`. */
+export type GenericPasswordMigrationResult = UserCredentials & {
+  /** Whether credentials were copied or legacy sources were cleaned up. */
+  migrated: boolean;
+  /** Legacy services removed by the migration. */
+  migratedFrom: string[];
+};

@@ -6,6 +6,10 @@ import * as Keychain from 'react-native-keychain';
 const generic = 'keychain.e2e:generic';
 const internet = 'https://keychain.e2e:8443';
 const protectedId = 'keychain.e2e:protected';
+const legacyA = 'keychain.e2e:legacy-a';
+const legacyB = 'keychain.e2e:legacy-b';
+const migrated = 'keychain.e2e:migrated';
+const ordered = 'keychain.e2e:ordered';
 const username = 'test-user 🔑';
 const password = 'password 🔒\nsecret';
 const prompt = { title: 'Keychain test', cancel: 'Cancel' };
@@ -28,6 +32,18 @@ function credentials(value: unknown, label: string) {
   check(typeof result.storage === 'string', `${label}: missing storage`);
 }
 
+function migrationResult(value: unknown) {
+  credentials(value, 'migration result');
+  const result = value as { migrated?: boolean; migratedFrom?: string[] };
+  check(result.migrated === true, 'migration result: migrated');
+  check(
+    Array.isArray(result.migratedFrom) &&
+      result.migratedFrom.includes(legacyA) &&
+      result.migratedFrom.includes(legacyB),
+    'migration result: sources'
+  );
+}
+
 const api = (kind: Kind, id: string) => ({
   set: (options: Keychain.SetOptions = {}, user = username) =>
     kind === 'generic'
@@ -48,7 +64,15 @@ const api = (kind: Kind, id: string) => ({
 });
 
 async function cleanup() {
-  for (const id of [generic, internet, protectedId]) {
+  for (const id of [
+    generic,
+    internet,
+    protectedId,
+    legacyA,
+    legacyB,
+    migrated,
+    ordered,
+  ]) {
     for (const kind of ['generic', 'internet'] as const)
       await api(kind, id).reset();
   }
@@ -121,6 +145,40 @@ export default function TestApp() {
         (await Keychain.getAllInternetCredentialServers()).includes(internet),
         'listing after restart'
       );
+    },
+    migration: async () => {
+      await api('generic', legacyA).set();
+      await api('generic', legacyB).set();
+      // Simulate a process that stopped after writing the target but before
+      // deleting the legacy records. A retry must finish without a sign-in.
+      await api('generic', migrated).set();
+      migrationResult(
+        await Keychain.migrateGenericPassword({
+          from: [legacyA, legacyB],
+          to: migrated,
+        })
+      );
+      credentials(await api('generic', migrated).get(), 'migrated target');
+      for (const source of [legacyA, legacyB]) {
+        check((await api('generic', source).get()) === false, 'legacy source');
+      }
+    },
+    orderedWrites: async () => {
+      const orderedStore = api('generic', ordered);
+      await Promise.all([
+        orderedStore.set({}, 'first'),
+        orderedStore.set({}, 'second'),
+      ]);
+      const saved = await orderedStore.get();
+      check(saved && saved.username === 'second', 'later write did not win');
+    },
+    concurrentRead: async () => {
+      const values = await Promise.all([
+        store.get({ authenticationPrompt: prompt }),
+        store.get({ authenticationPrompt: prompt }),
+      ]);
+      credentials(values[0], 'concurrent read first');
+      credentials(values[1], 'concurrent read second');
     },
     save: () =>
       store.set({

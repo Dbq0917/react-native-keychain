@@ -1,4 +1,5 @@
 import { Platform } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
 import {
   ACCESSIBLE,
   ACCESS_CONTROL,
@@ -20,9 +21,22 @@ import type {
   SetOptions,
   AuthenticationTypeOption,
   AccessControlOption,
+  GenericPasswordMigrationResult,
+  KeychainCredentialState,
+  MigrateGenericPasswordOptions,
 } from './types';
 import { normalizeAuthPrompt } from './normalizeOptions';
 import RNKeychainManager from './NativeKeychainManager';
+import {
+  enqueueCredentialMutation,
+  enqueueCredentialRead,
+  enqueueGlobalMutation,
+  eventMatchesScope,
+  getGenericScopeKey,
+  getInternetScopeKey,
+  notifyCredentialChange,
+  subscribeToKeychainChanges,
+} from './coordinator';
 
 /**
  * Saves the `username` and `password` combination for the given service.
@@ -43,11 +57,27 @@ export function setGenericPassword(
   password: string,
   options?: SetOptions
 ): Promise<false | Result> {
-  return RNKeychainManager.setGenericPasswordForOptions(
-    normalizeAuthPrompt(options),
-    username,
-    password
-  ) as Promise<false | Result>;
+  const normalizedOptions = normalizeAuthPrompt(options);
+  const scopeKey = getGenericScopeKey(normalizedOptions);
+  notifyCredentialChange('generic', scopeKey, 'invalidate');
+  return enqueueCredentialMutation(scopeKey, async () => {
+    try {
+      const result = (await RNKeychainManager.setGenericPasswordForOptions(
+        normalizedOptions,
+        username,
+        password
+      )) as false | Result;
+      if (result) {
+        notifyCredentialChange('generic', scopeKey, 'set');
+      } else {
+        notifyCredentialChange('generic', scopeKey, 'refresh');
+      }
+      return result;
+    } catch (error) {
+      notifyCredentialChange('generic', scopeKey, 'refresh');
+      throw error;
+    }
+  });
 }
 
 /**
@@ -71,9 +101,17 @@ export function setGenericPassword(
 export function getGenericPassword(
   options?: GetOptions
 ): Promise<false | UserCredentials> {
-  return RNKeychainManager.getGenericPasswordForOptions(
-    normalizeAuthPrompt(options)
-  ) as Promise<false | UserCredentials>;
+  const normalizedOptions = normalizeAuthPrompt(options);
+  const scopeKey = getGenericScopeKey(normalizedOptions);
+  return enqueueCredentialRead(
+    scopeKey,
+    'value',
+    normalizedOptions.accessControl,
+    () =>
+      RNKeychainManager.getGenericPasswordForOptions(
+        normalizedOptions
+      ) as Promise<false | UserCredentials>
+  );
 }
 
 /**
@@ -90,7 +128,10 @@ export function getGenericPassword(
  * ```
  */
 export function hasGenericPassword(options?: BaseOptions): Promise<boolean> {
-  return RNKeychainManager.hasGenericPasswordForOptions(options);
+  const scopeKey = getGenericScopeKey(options);
+  return enqueueCredentialRead(scopeKey, 'exists', undefined, () =>
+    RNKeychainManager.hasGenericPasswordForOptions(options)
+  );
 }
 
 /**
@@ -107,7 +148,23 @@ export function hasGenericPassword(options?: BaseOptions): Promise<boolean> {
  * ```
  */
 export function resetGenericPassword(options?: BaseOptions): Promise<boolean> {
-  return RNKeychainManager.resetGenericPasswordForOptions(options);
+  const scopeKey = getGenericScopeKey(options);
+  notifyCredentialChange('generic', scopeKey, 'invalidate');
+  return enqueueCredentialMutation(scopeKey, async () => {
+    try {
+      const result =
+        await RNKeychainManager.resetGenericPasswordForOptions(options);
+      if (result) {
+        notifyCredentialChange('generic', scopeKey, 'reset');
+      } else {
+        notifyCredentialChange('generic', scopeKey, 'refresh');
+      }
+      return result;
+    } catch (error) {
+      notifyCredentialChange('generic', scopeKey, 'refresh');
+      throw error;
+    }
+  });
 }
 
 /**
@@ -124,7 +181,9 @@ export function resetGenericPassword(options?: BaseOptions): Promise<boolean> {
 export function getAllGenericPasswordServices(
   options?: GetAllOptions
 ): Promise<string[]> {
-  return RNKeychainManager.getAllGenericPasswordServices(options);
+  return enqueueGlobalMutation(() =>
+    RNKeychainManager.getAllGenericPasswordServices(options)
+  );
 }
 
 /**
@@ -148,7 +207,9 @@ export function getAllGenericPasswordServices(
 export function getAllInternetCredentialServers(
   options?: GetAllInternetCredentialServersOptions
 ): Promise<string[]> {
-  return RNKeychainManager.getAllInternetCredentialServers(options);
+  return enqueueGlobalMutation(() =>
+    RNKeychainManager.getAllInternetCredentialServers(options)
+  );
 }
 
 /**
@@ -165,7 +226,10 @@ export function getAllInternetCredentialServers(
  * ```
  */
 export function hasInternetCredentials(options: BaseOptions): Promise<boolean> {
-  return RNKeychainManager.hasInternetCredentialsForOptions(options);
+  const scopeKey = getInternetScopeKey(options.server ?? '', options);
+  return enqueueCredentialRead(scopeKey, 'exists', undefined, () =>
+    RNKeychainManager.hasInternetCredentialsForOptions(options)
+  );
 }
 
 /**
@@ -189,12 +253,28 @@ export function setInternetCredentials(
   password: string,
   options?: SetOptions
 ): Promise<false | Result> {
-  return RNKeychainManager.setInternetCredentialsForServer(
-    server,
-    username,
-    password,
-    normalizeAuthPrompt(options)
-  ) as Promise<false | Result>;
+  const normalizedOptions = normalizeAuthPrompt(options);
+  const scopeKey = getInternetScopeKey(server, normalizedOptions);
+  notifyCredentialChange('internet', scopeKey, 'invalidate');
+  return enqueueCredentialMutation(scopeKey, async () => {
+    try {
+      const result = (await RNKeychainManager.setInternetCredentialsForServer(
+        server,
+        username,
+        password,
+        normalizedOptions
+      )) as false | Result;
+      if (result) {
+        notifyCredentialChange('internet', scopeKey, 'set');
+      } else {
+        notifyCredentialChange('internet', scopeKey, 'refresh');
+      }
+      return result;
+    } catch (error) {
+      notifyCredentialChange('internet', scopeKey, 'refresh');
+      throw error;
+    }
+  });
 }
 
 /**
@@ -219,10 +299,18 @@ export function getInternetCredentials(
   server: string,
   options?: GetOptions
 ): Promise<false | InternetCredentials> {
-  return RNKeychainManager.getInternetCredentialsForServer(
-    server,
-    normalizeAuthPrompt(options)
-  ) as Promise<false | InternetCredentials>;
+  const normalizedOptions = normalizeAuthPrompt(options);
+  const scopeKey = getInternetScopeKey(server, normalizedOptions);
+  return enqueueCredentialRead(
+    scopeKey,
+    'value',
+    normalizedOptions.accessControl,
+    () =>
+      RNKeychainManager.getInternetCredentialsForServer(
+        server,
+        normalizedOptions
+      ) as Promise<false | InternetCredentials>
+  );
 }
 
 /**
@@ -241,7 +329,24 @@ export function getInternetCredentials(
 export function resetInternetCredentials(
   options: BaseOptions
 ): Promise<boolean> {
-  return RNKeychainManager.resetInternetCredentialsForOptions(options);
+  const server = options.server ?? '';
+  const scopeKey = getInternetScopeKey(server, options);
+  notifyCredentialChange('internet', scopeKey, 'invalidate');
+  return enqueueCredentialMutation(scopeKey, async () => {
+    try {
+      const result =
+        await RNKeychainManager.resetInternetCredentialsForOptions(options);
+      if (result) {
+        notifyCredentialChange('internet', scopeKey, 'reset');
+      } else {
+        notifyCredentialChange('internet', scopeKey, 'refresh');
+      }
+      return result;
+    } catch (error) {
+      notifyCredentialChange('internet', scopeKey, 'refresh');
+      throw error;
+    }
+  });
 }
 
 /**
@@ -402,6 +507,495 @@ export function isPasscodeAuthAvailable(): Promise<boolean> {
   return RNKeychainManager.isPasscodeAuthAvailable();
 }
 
+function migrationError(code: ERROR_CODE, message: string): Error {
+  const error = new Error(message) as Error & { code: ERROR_CODE };
+  error.code = code;
+  return error;
+}
+
+function sameCredential(
+  left: UserCredentials,
+  right: UserCredentials
+): boolean {
+  return left.username === right.username && left.password === right.password;
+}
+
+function migrationSources(options: MigrateGenericPasswordOptions): string[] {
+  const from = Array.isArray(options.from) ? options.from : [options.from];
+  return [...new Set(from)].filter((service) => service !== options.to);
+}
+
+function migrationSetOptions(options: MigrateGenericPasswordOptions) {
+  const targetOptions: Record<string, unknown> = {
+    ...options,
+  };
+  delete targetOptions.from;
+  delete targetOptions.to;
+  return targetOptions as SetOptions;
+}
+
+function migrationGetOptions(
+  options: MigrateGenericPasswordOptions,
+  service: string
+): GetOptions {
+  return {
+    service,
+    cloudSync: options.cloudSync,
+    accessGroup: options.accessGroup,
+    accessControl: options.accessControl,
+    authenticationPrompt: options.authenticationPrompt,
+  };
+}
+
+function migrationSourceSetOptions(
+  options: MigrateGenericPasswordOptions,
+  service: string,
+  credential: UserCredentials
+): SetOptions {
+  const sourceOptions = {
+    ...migrationSetOptions(options),
+    service,
+  };
+  if (credential.storage !== 'keychain') {
+    sourceOptions.storage = credential.storage;
+  }
+  return sourceOptions;
+}
+
+/**
+ * Moves generic-password credentials from legacy service names to one target.
+ *
+ * The target is written and verified before any source is deleted. If a live
+ * deletion fails, restored sources and target roll back to their prior state.
+ * If the process stops after the target is written, calling this function
+ * again recognizes the verified target, removes the remaining sources, and
+ * completes the migration without another sign-in.
+ *
+ * All existing sources must contain the same username and password. A
+ * conflicting source or target rejects with
+ * `ERROR_CODE.MIGRATION_CONFLICT` before anything is changed.
+ */
+export function migrateGenericPassword(
+  options: MigrateGenericPasswordOptions
+): Promise<false | GenericPasswordMigrationResult> {
+  return enqueueGlobalMutation(async () => {
+    const sources = migrationSources(options);
+    if (!options.to || sources.length === 0) {
+      throw migrationError(
+        ERROR_CODE.INVALID_PARAMETERS,
+        'A migration needs a target service and at least one distinct source'
+      );
+    }
+
+    const targetOptions = migrationSetOptions(options);
+    const targetResetOptions: BaseOptions = {
+      service: options.to,
+      cloudSync: options.cloudSync,
+      accessGroup: options.accessGroup,
+    };
+    const target = await getGenericPassword(
+      migrationGetOptions(options, options.to)
+    );
+
+    const existingSources: Array<{
+      service: string;
+      credential: UserCredentials;
+    }> = [];
+    for (const service of sources) {
+      const credential = await getGenericPassword(
+        migrationGetOptions(options, service)
+      );
+      if (credential) {
+        existingSources.push({ service, credential });
+      }
+    }
+
+    if (existingSources.length === 0) {
+      if (!target) {
+        return false;
+      }
+      return {
+        ...target,
+        migrated: false,
+        migratedFrom: [],
+      };
+    }
+
+    const canonical: UserCredentials = target || existingSources[0]!.credential;
+    for (const source of existingSources) {
+      if (!sameCredential(canonical, source.credential)) {
+        throw migrationError(
+          ERROR_CODE.MIGRATION_CONFLICT,
+          `Legacy service "${source.service}" contains a different credential`
+        );
+      }
+    }
+    if (target && !sameCredential(target, canonical)) {
+      throw migrationError(
+        ERROR_CODE.MIGRATION_CONFLICT,
+        `Target service "${options.to}" already contains a different credential`
+      );
+    }
+
+    let targetWritten = false;
+    if (!target) {
+      const saved = await setGenericPassword(
+        canonical.username,
+        canonical.password,
+        {
+          ...targetOptions,
+          service: options.to,
+        }
+      );
+      if (!saved) {
+        throw migrationError(
+          ERROR_CODE.MIGRATION_INCOMPLETE,
+          `Could not write migration target "${options.to}"`
+        );
+      }
+      targetWritten = true;
+    }
+
+    let verifiedTarget = target;
+    if (targetWritten) {
+      try {
+        verifiedTarget = await getGenericPassword(
+          migrationGetOptions(options, options.to)
+        );
+      } catch (error) {
+        try {
+          await resetGenericPassword(targetResetOptions);
+        } catch {
+          throw migrationError(
+            ERROR_CODE.MIGRATION_INCOMPLETE,
+            `Could not roll back target "${options.to}" after verification failed`
+          );
+        }
+        throw error;
+      }
+      if (!verifiedTarget || !sameCredential(verifiedTarget, canonical)) {
+        try {
+          await resetGenericPassword(targetResetOptions);
+        } catch {
+          throw migrationError(
+            ERROR_CODE.MIGRATION_INCOMPLETE,
+            `Could not roll back target "${options.to}" after verification failed`
+          );
+        }
+        throw migrationError(
+          ERROR_CODE.MIGRATION_INCOMPLETE,
+          `Target "${options.to}" was not readable after it was written`
+        );
+      }
+    }
+
+    const removed: Array<{
+      service: string;
+      credential: UserCredentials;
+    }> = [];
+    try {
+      for (const source of existingSources) {
+        const reset = await resetGenericPassword({
+          service: source.service,
+          cloudSync: options.cloudSync,
+          accessGroup: options.accessGroup,
+        });
+        if (!reset) {
+          throw migrationError(
+            ERROR_CODE.MIGRATION_INCOMPLETE,
+            `Could not remove legacy service "${source.service}"`
+          );
+        }
+        removed.push(source);
+      }
+    } catch (failure) {
+      const rollbackFailures: unknown[] = [];
+
+      for (const source of [...removed].reverse()) {
+        try {
+          const restored = await setGenericPassword(
+            source.credential.username,
+            source.credential.password,
+            migrationSourceSetOptions(
+              options,
+              source.service,
+              source.credential
+            )
+          );
+          if (!restored) {
+            rollbackFailures.push(source.service);
+          }
+        } catch (error) {
+          rollbackFailures.push(error);
+        }
+      }
+
+      if (targetWritten) {
+        try {
+          await resetGenericPassword(targetResetOptions);
+        } catch (error) {
+          rollbackFailures.push(error);
+        }
+      }
+
+      if (rollbackFailures.length > 0) {
+        throw migrationError(
+          ERROR_CODE.MIGRATION_INCOMPLETE,
+          `Migration failed and could not fully roll back: ${
+            failure instanceof Error ? failure.message : String(failure)
+          }; rollback errors: ${rollbackFailures
+            .map((error) =>
+              error instanceof Error ? error.message : String(error)
+            )
+            .join(', ')}`
+        );
+      }
+      throw failure;
+    }
+
+    notifyCredentialChange(
+      'generic',
+      getGenericScopeKey({
+        service: options.to,
+        cloudSync: options.cloudSync,
+        accessGroup: options.accessGroup,
+      }),
+      'migration'
+    );
+
+    const result: UserCredentials = verifiedTarget
+      ? verifiedTarget
+      : {
+          ...canonical,
+          service: options.to,
+        };
+    return {
+      ...result,
+      service: options.to,
+      migrated: targetWritten || removed.length > 0,
+      migratedFrom: removed.map((source) => source.service),
+    };
+  });
+}
+
+function asError(error: unknown): Error {
+  return error instanceof Error ? error : new Error(String(error));
+}
+
+/**
+ * Subscribes to writes, resets, and app foreground events for credential
+ * scopes. The returned function unsubscribes.
+ */
+export { subscribeToKeychainChanges };
+
+/**
+ * Live generic-password state scoped to the supplied service.
+ *
+ * Concurrent consumers with the same options share one native read. Changing
+ * the service immediately hides the previous service's state, and foregrounding
+ * the app starts a fresh read so lock-screen or enrollment changes are reflected.
+ */
+export function useGenericPassword(
+  options?: GetOptions
+): KeychainCredentialState<UserCredentials> {
+  const scopeKey = getGenericScopeKey(options);
+  const readKey = JSON.stringify([scopeKey, options?.accessControl ?? '']);
+  const optionsRef = useRef(options);
+  optionsRef.current = options;
+  const [refreshToken, setRefreshToken] = useState(0);
+  const [state, setState] = useState<{
+    readKey: string;
+    credentials: UserCredentials | false | undefined;
+    error: Error | null;
+    loading: boolean;
+  }>({
+    readKey,
+    credentials: undefined,
+    error: null,
+    loading: true,
+  });
+
+  useEffect(() => {
+    let active = true;
+    let request = 0;
+
+    const load = async () => {
+      const current = ++request;
+      setState({
+        readKey,
+        credentials: undefined,
+        error: null,
+        loading: true,
+      });
+      try {
+        const credentials = await getGenericPassword(optionsRef.current);
+        if (active && current === request) {
+          setState({
+            readKey,
+            credentials,
+            error: null,
+            loading: false,
+          });
+        }
+      } catch (error) {
+        if (active && current === request) {
+          setState({
+            readKey,
+            credentials: undefined,
+            error: asError(error),
+            loading: false,
+          });
+        }
+      }
+    };
+
+    load();
+    const unsubscribe = subscribeToKeychainChanges((event) => {
+      if (event.reason === 'invalidate' && eventMatchesScope(event, scopeKey)) {
+        request += 1;
+        setState({
+          readKey,
+          credentials: undefined,
+          error: null,
+          loading: true,
+        });
+      } else if (
+        event.reason === 'app-active' ||
+        eventMatchesScope(event, scopeKey)
+      ) {
+        load();
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [readKey, refreshToken, scopeKey]);
+
+  const visible =
+    state.readKey === readKey
+      ? state
+      : {
+          credentials: undefined,
+          error: null,
+          loading: true,
+        };
+
+  return {
+    credentials: visible.credentials,
+    error: visible.error,
+    loading: visible.loading,
+    refresh: () => setRefreshToken((value) => value + 1),
+  };
+}
+
+/**
+ * Live internet-credential state scoped to the supplied server.
+ *
+ * Concurrent consumers with the same options share one native read. Changing
+ * the server immediately hides the previous server's state, and foregrounding
+ * the app starts a fresh read so lock-screen or enrollment changes are reflected.
+ */
+export function useInternetCredentials(
+  server: string,
+  options?: GetOptions
+): KeychainCredentialState<InternetCredentials> {
+  const scopeKey = getInternetScopeKey(server, options);
+  const readKey = JSON.stringify([scopeKey, options?.accessControl ?? '']);
+  const optionsRef = useRef(options);
+  optionsRef.current = options;
+  const [refreshToken, setRefreshToken] = useState(0);
+  const [state, setState] = useState<{
+    readKey: string;
+    credentials: InternetCredentials | false | undefined;
+    error: Error | null;
+    loading: boolean;
+  }>({
+    readKey,
+    credentials: undefined,
+    error: null,
+    loading: true,
+  });
+
+  useEffect(() => {
+    let active = true;
+    let request = 0;
+
+    const load = async () => {
+      const current = ++request;
+      setState({
+        readKey,
+        credentials: undefined,
+        error: null,
+        loading: true,
+      });
+      try {
+        const credentials = await getInternetCredentials(
+          server,
+          optionsRef.current
+        );
+        if (active && current === request) {
+          setState({
+            readKey,
+            credentials,
+            error: null,
+            loading: false,
+          });
+        }
+      } catch (error) {
+        if (active && current === request) {
+          setState({
+            readKey,
+            credentials: undefined,
+            error: asError(error),
+            loading: false,
+          });
+        }
+      }
+    };
+
+    load();
+    const unsubscribe = subscribeToKeychainChanges((event) => {
+      if (event.reason === 'invalidate' && eventMatchesScope(event, scopeKey)) {
+        request += 1;
+        setState({
+          readKey,
+          credentials: undefined,
+          error: null,
+          loading: true,
+        });
+      } else if (
+        event.reason === 'app-active' ||
+        eventMatchesScope(event, scopeKey)
+      ) {
+        load();
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [readKey, refreshToken, scopeKey, server]);
+
+  const visible =
+    state.readKey === readKey
+      ? state
+      : {
+          credentials: undefined,
+          error: null,
+          loading: true,
+        };
+
+  return {
+    credentials: visible.credentials,
+    error: visible.error,
+    loading: visible.loading,
+    refresh: () => setRefreshToken((value) => value + 1),
+  };
+}
+
 export * from './enums';
 export * from './types';
 /** @ignore */
@@ -424,9 +1018,13 @@ export default {
   setGenericPassword,
   getGenericPassword,
   hasGenericPassword,
+  useGenericPassword,
   getAllGenericPasswordServices,
   getAllInternetCredentialServers,
+  useInternetCredentials,
   resetGenericPassword,
+  migrateGenericPassword,
+  subscribeToKeychainChanges,
   requestSharedWebCredentials,
   setSharedWebCredentials,
 };

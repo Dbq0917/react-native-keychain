@@ -328,23 +328,27 @@ class KeychainModule(reactContext: ReactApplicationContext) :
   }
 
   private fun resetGenericPassword(alias: String, promise: Promise) {
-    try {
-      // First we clean up the cipher storage (using the cipher storage that was used to store the
-      // entry)
-      val resultSet = prefsStorage.getEncryptedEntry(alias)
-      if (resultSet != null) {
-        val cipherStorage = getCipherStorageByName(resultSet.cipherStorageName)
-        cipherStorage?.removeKey(alias)
+    coroutineScope.launch {
+      mutex.withLock {
+        try {
+          // First we clean up the cipher storage (using the cipher storage that was used to store
+          // the entry)
+          val resultSet = prefsStorage.getEncryptedEntry(alias)
+          if (resultSet != null) {
+            val cipherStorage = getCipherStorageByName(resultSet.cipherStorageName)
+            cipherStorage?.removeKey(alias)
+          }
+          // And then we remove the entry in the shared preferences
+          prefsStorage.removeEntry(alias)
+          promise.resolve(true)
+        } catch (e: KeyStoreAccessException) {
+          Log.e(KEYCHAIN_MODULE, e.message!!)
+          promise.reject(Errors.E_STORAGE_ACCESS_ERROR, e)
+        } catch (fail: Throwable) {
+          Log.e(KEYCHAIN_MODULE, fail.message, fail)
+          promise.reject(Errors.E_INTERNAL_ERROR, fail)
+        }
       }
-      // And then we remove the entry in the shared preferences
-      prefsStorage.removeEntry(alias)
-      promise.resolve(true)
-    } catch (e: KeyStoreAccessException) {
-      Log.e(KEYCHAIN_MODULE, e.message!!)
-      promise.reject(Errors.E_STORAGE_ACCESS_ERROR, e)
-    } catch (fail: Throwable) {
-      Log.e(KEYCHAIN_MODULE, fail.message, fail)
-      promise.reject(Errors.E_INTERNAL_ERROR, fail)
     }
   }
 
@@ -356,27 +360,50 @@ class KeychainModule(reactContext: ReactApplicationContext) :
 
   @ReactMethod
   override fun hasInternetCredentialsForOptions(options: ReadableMap, promise: Promise) {
-    val server = options.getString(Maps.SERVER)
-    val alias = getAliasOrDefault(server)
-    val resultSet = prefsStorage.getEncryptedEntry(alias)
-    if (resultSet == null) {
-      Log.e(KEYCHAIN_MODULE, "No entry found for service: $alias")
-      promise.resolve(false)
-      return
+    val alias = getAliasOrDefault(options.getString(Maps.SERVER))
+    coroutineScope.launch {
+      mutex.withLock {
+        try {
+          val resultSet = prefsStorage.getEncryptedEntry(alias)
+          if (resultSet == null) {
+            Log.e(KEYCHAIN_MODULE, "No entry found for service: $alias")
+            promise.resolve(false)
+            return@withLock
+          }
+          promise.resolve(true)
+        } catch (e: KeyStoreAccessException) {
+          Log.e(KEYCHAIN_MODULE, e.message!!)
+          promise.reject(Errors.E_STORAGE_ACCESS_ERROR, e)
+        } catch (fail: Throwable) {
+          Log.e(KEYCHAIN_MODULE, fail.message, fail)
+          promise.reject(Errors.E_INTERNAL_ERROR, fail)
+        }
+      }
     }
-    promise.resolve(true)
   }
 
   @ReactMethod
   override fun hasGenericPasswordForOptions(options: ReadableMap?, promise: Promise) {
     val service = getServiceOrDefault(options)
-    val resultSet = prefsStorage.getEncryptedEntry(service)
-    if (resultSet == null) {
-      Log.e(KEYCHAIN_MODULE, "No entry found for service: $service")
-      promise.resolve(false)
-      return
+    coroutineScope.launch {
+      mutex.withLock {
+        try {
+          val resultSet = prefsStorage.getEncryptedEntry(service)
+          if (resultSet == null) {
+            Log.e(KEYCHAIN_MODULE, "No entry found for service: $service")
+            promise.resolve(false)
+            return@withLock
+          }
+          promise.resolve(true)
+        } catch (e: KeyStoreAccessException) {
+          Log.e(KEYCHAIN_MODULE, e.message!!)
+          promise.reject(Errors.E_STORAGE_ACCESS_ERROR, e)
+        } catch (fail: Throwable) {
+          Log.e(KEYCHAIN_MODULE, fail.message, fail)
+          promise.reject(Errors.E_INTERNAL_ERROR, fail)
+        }
+      }
     }
-    promise.resolve(true)
   }
 
   @ReactMethod

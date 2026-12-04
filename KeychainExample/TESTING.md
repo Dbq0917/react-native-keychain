@@ -9,7 +9,7 @@ normal example still starts from `index.js`.
 | Android `src/test`                      | Fast policy intersection and metadata classification checks; no device needed                                                                                                                         | JVM                                              |
 | Android `src/androidTest`               | Real DataStore migration/reopen, complete records, metadata replacement, Keystore encryption, CBC compatibility, tampering/deleted keys, native results/errors, concurrency and security requirements | API 34, 35, 36                                   |
 | iOS `ios/KeychainNativeTests`           | Real generic/internet Keychain classes, overwrite/reset, sync isolation, legacy native records, listing, access-control metadata and entitlement errors                                               | Simulator XCTest with the example host           |
-| Detox `e2e/testCases/publicApi.spec.js` | Public JS/TurboModule contract and process restart on both platforms; Android biometrics, cancellation/recovery, saved PIN policy and RSA reads                                                       | Seven Android flows, two iOS flows               |
+| Detox `e2e/testCases/publicApi.spec.js` | Public JS/TurboModule contract, process restart, ordered writes and migration resume on both platforms; Android biometrics, prompt coalescing, cancellation/recovery, saved PIN policy and RSA reads  | Ten Android flows, four iOS flows                |
 | iOS `ios/KeychainUITests`               | Cancel a real protected read, verify its error and preserve the credential                                                                                                                            | Physical iPhone; explicitly skipped on Simulator |
 
 `test` and `androidTest` are Android's standard source sets. Android imports alone
@@ -21,6 +21,12 @@ calling Android services. DataStore/Keystore integration belongs in `androidTest
 Use the repository's Node/Yarn versions and `yarn install --immutable`. Run
 `yarn typecheck`, `yarn lint`, and `yarn tsc -p KeychainExample/tsconfig.json --noEmit`
 from the root for the library and test-screen types.
+
+Run the JavaScript coordination and migration tests from the root:
+
+```sh
+yarn workspace KeychainExample test:unit
+```
 
 From `KeychainExample/android`, with an Android SDK and JDK configured:
 

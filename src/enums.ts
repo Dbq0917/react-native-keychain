@@ -275,4 +275,16 @@ export enum ERROR_CODE {
    * underlying error message for specific guidance when available.
    */
   INTERNAL_ERROR = 'E_INTERNAL_ERROR',
+  /**
+   * A generic-password migration found different credentials under the legacy
+   * service names, or a different credential already exists at the target
+   * service. No source or target entries were changed.
+   */
+  MIGRATION_CONFLICT = 'E_MIGRATION_CONFLICT',
+  /**
+   * A migration could not finish restoring its sources or target. Retry the
+   * migration; target records are idempotent and legacy sources are removed
+   * only after the target is verified.
+   */
+  MIGRATION_INCOMPLETE = 'E_MIGRATION_INCOMPLETE',
 }
